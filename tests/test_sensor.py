@@ -233,8 +233,25 @@ class TestPolling:
         assert len(events) == 1
         assert events[0].event_id == "evt-list"
 
-    def test_poll_sends_after_cursor(self, sensor, mock_session):
-        sensor._last_event_id = "cursor-123"
+    def test_poll_uses_project_scoped_url(self, sensor, mock_session):
+        """core#11353: the real events route is project-scoped and has no
+        /stream sub-path -- /api/v1/public/events/stream 404s."""
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {"events": []}
+        mock_resp.raise_for_status = MagicMock()
+        mock_session.get.return_value = mock_resp
+
+        sensor.poll()
+        url = mock_session.get.call_args[0][0]
+        assert url == (
+            "https://api.ainative.studio/api/v1/projects/test-project"
+            "/database/events"
+        )
+        assert "/api/v1/public/events" not in url
+        assert "/stream" not in url
+
+    def test_poll_sends_topic_param(self, sensor, mock_session):
+        """core#11353: the real route filters by `topic`, not `event_type`."""
         mock_resp = MagicMock()
         mock_resp.json.return_value = {"events": []}
         mock_resp.raise_for_status = MagicMock()
@@ -242,7 +259,31 @@ class TestPolling:
 
         sensor.poll()
         call_args = mock_session.get.call_args
-        assert call_args[1]["params"]["after"] == "cursor-123"
+        assert call_args[1]["params"]["topic"] == "zerodb.file.uploaded"
+        assert "event_type" not in call_args[1]["params"]
+
+    def test_poll_normalizes_real_event_shape(self, sensor, mock_session):
+        """core#11353: real events come back as {topic, event_payload,
+        published_at, event_id} (EventResponse), not {event_type, data,
+        timestamp} -- poll() must normalize so existing handlers keep
+        working unchanged."""
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = [
+            {
+                "event_id": "evt-real",
+                "topic": "zerodb.file.uploaded",
+                "event_payload": {"file": "test.txt"},
+                "published_at": "2026-06-10T00:00:00Z",
+            }
+        ]
+        mock_resp.raise_for_status = MagicMock()
+        mock_session.get.return_value = mock_resp
+
+        events = sensor.poll()
+        assert len(events) == 1
+        assert events[0].event_id == "evt-real"
+        assert events[0].event_type == "zerodb.file.uploaded"
+        assert events[0].data == {"file": "test.txt"}
 
     def test_poll_multiple_events_updates_cursor_to_last(self, sensor, mock_session):
         mock_resp = MagicMock()

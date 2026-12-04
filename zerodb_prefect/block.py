@@ -80,9 +80,12 @@ class ZeroDBBlock:
             "content_type": type(content).__name__,
         }
 
+        # core#11353: the real API is project-scoped and has no flat
+        # /api/v1/public/tables/insert route -- rows are created via
+        # POST .../database/tables/{table_name}/rows with {"row_data": {...}}.
         resp = self._session.post(
-            f"{self._base_url}/api/v1/public/tables/insert",
-            json={"table": self._table, "rows": [row]},
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{self._table}/rows",
+            json={"row_data": row},
         )
         resp.raise_for_status()
         return resp.json()
@@ -99,24 +102,27 @@ class ZeroDBBlock:
         Raises:
             requests.HTTPError: If the API call fails (non-404).
         """
+        # core#11353: real query route is project-scoped POST
+        # .../database/tables/{table_name}/query with a MongoDB-style
+        # `filter` (not `filters`), and returns rows under `data` with each
+        # row's payload nested under `row_data` (not top-level `content`).
         body = {
-            "table": self._table,
-            "filters": [{"column": "path", "op": "eq", "value": path}],
+            "filter": {"path": {"$eq": path}},
             "limit": 1,
         }
 
         resp = self._session.post(
-            f"{self._base_url}/api/v1/public/tables/query",
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{self._table}/query",
             json=body,
         )
         resp.raise_for_status()
         result = resp.json()
 
-        rows = result.get("rows", result.get("data", []))
+        rows = result.get("data", [])
         if not rows:
             return None
 
-        row = rows[0]
+        row = rows[0].get("row_data", rows[0])
         raw = row.get("content", "")
         content_type = row.get("content_type", "str")
 
@@ -139,19 +145,18 @@ class ZeroDBBlock:
             True if the path exists, False otherwise.
         """
         body = {
-            "table": self._table,
-            "filters": [{"column": "path", "op": "eq", "value": path}],
+            "filter": {"path": {"$eq": path}},
             "limit": 1,
         }
 
         try:
             resp = self._session.post(
-                f"{self._base_url}/api/v1/public/tables/query",
+                f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{self._table}/query",
                 json=body,
             )
             resp.raise_for_status()
             result = resp.json()
-            rows = result.get("rows", result.get("data", []))
+            rows = result.get("data", [])
             return len(rows) > 0
         except requests.RequestException:
             return False
@@ -165,12 +170,12 @@ class ZeroDBBlock:
         Returns:
             dict with deletion result.
         """
-        resp = self._session.post(
-            f"{self._base_url}/api/v1/public/tables/delete",
-            json={
-                "table": self._table,
-                "filters": [{"column": "path", "op": "eq", "value": path}],
-            },
+        # core#11353: real delete route is project-scoped DELETE
+        # .../database/tables/{table_name}/rows/bulk with a MongoDB-style
+        # `filter` (there is no flat /api/v1/public/tables/delete route).
+        resp = self._session.delete(
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{self._table}/rows/bulk",
+            json={"filter": {"path": {"$eq": path}}},
         )
         resp.raise_for_status()
         return resp.json()
@@ -185,15 +190,20 @@ class ZeroDBBlock:
         Returns:
             list of path strings.
         """
-        body = {"table": self._table, "limit": limit}
+        # core#11353: real route is project-scoped POST
+        # .../database/tables/{table_name}/query with a MongoDB-style
+        # `filter` -- "startswith" has no direct operator, so it is
+        # translated to an anchored $regex (same semantics).
+        body = {"limit": limit}
         if prefix:
-            body["filters"] = [{"column": "path", "op": "startswith", "value": prefix}]
+            import re as _re
+            body["filter"] = {"path": {"$regex": f"^{_re.escape(prefix)}"}}
 
         resp = self._session.post(
-            f"{self._base_url}/api/v1/public/tables/query",
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{self._table}/query",
             json=body,
         )
         resp.raise_for_status()
         result = resp.json()
-        rows = result.get("rows", result.get("data", []))
-        return [row.get("path", "") for row in rows]
+        rows = result.get("data", [])
+        return [row.get("row_data", row).get("path", "") for row in rows]
