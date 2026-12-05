@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "zerodb-prefect"
-version = "0.1.0"
+version = "0.1.1"
 description = "Prefect event sensor and result storage for ZeroDB. Auto-provisioning, zero config."
 readme = "README.md"
 license = "MIT"
