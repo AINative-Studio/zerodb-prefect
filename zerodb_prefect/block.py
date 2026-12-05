@@ -81,8 +81,10 @@ class ZeroDBBlock:
         }
 
         resp = self._session.post(
-            f"{self._base_url}/api/v1/public/tables/insert",
-            json={"table": self._table, "rows": [row]},
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{self._table}/rows",
+            # The real row schema nests stored fields under `row_data` --
+            # Refs #11353.
+            json={"row_data": row},
         )
         resp.raise_for_status()
         return resp.json()
@@ -100,13 +102,12 @@ class ZeroDBBlock:
             requests.HTTPError: If the API call fails (non-404).
         """
         body = {
-            "table": self._table,
-            "filters": [{"column": "path", "op": "eq", "value": path}],
+            "filter": {"path": {"$eq": path}},
             "limit": 1,
         }
 
         resp = self._session.post(
-            f"{self._base_url}/api/v1/public/tables/query",
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{self._table}/query",
             json=body,
         )
         resp.raise_for_status()
@@ -116,7 +117,11 @@ class ZeroDBBlock:
         if not rows:
             return None
 
+        # The real row schema nests stored fields under `row_data` -- fall
+        # back to a flat shape for backward/mocked-response compatibility
+        # (Refs #11353).
         row = rows[0]
+        row = row.get("row_data", row)
         raw = row.get("content", "")
         content_type = row.get("content_type", "str")
 
@@ -139,14 +144,13 @@ class ZeroDBBlock:
             True if the path exists, False otherwise.
         """
         body = {
-            "table": self._table,
-            "filters": [{"column": "path", "op": "eq", "value": path}],
+            "filter": {"path": {"$eq": path}},
             "limit": 1,
         }
 
         try:
             resp = self._session.post(
-                f"{self._base_url}/api/v1/public/tables/query",
+                f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{self._table}/query",
                 json=body,
             )
             resp.raise_for_status()
@@ -165,12 +169,10 @@ class ZeroDBBlock:
         Returns:
             dict with deletion result.
         """
-        resp = self._session.post(
-            f"{self._base_url}/api/v1/public/tables/delete",
-            json={
-                "table": self._table,
-                "filters": [{"column": "path", "op": "eq", "value": path}],
-            },
+        resp = self._session.request(
+            "DELETE",
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{self._table}/rows/bulk",
+            json={"filter": {"path": {"$eq": path}}},
         )
         resp.raise_for_status()
         return resp.json()
@@ -185,15 +187,15 @@ class ZeroDBBlock:
         Returns:
             list of path strings.
         """
-        body = {"table": self._table, "limit": limit}
+        body = {"limit": limit}
         if prefix:
-            body["filters"] = [{"column": "path", "op": "startswith", "value": prefix}]
+            body["filter"] = {"path": {"$regex": f"^{prefix}"}}
 
         resp = self._session.post(
-            f"{self._base_url}/api/v1/public/tables/query",
+            f"{self._base_url}/api/v1/projects/{self._project_id}/database/tables/{self._table}/query",
             json=body,
         )
         resp.raise_for_status()
         result = resp.json()
         rows = result.get("rows", result.get("data", []))
-        return [row.get("path", "") for row in rows]
+        return [row.get("row_data", row).get("path", "") for row in rows]

@@ -14,7 +14,7 @@ from zerodb_prefect.sensor import ZeroDBSensor, ZeroDBEvent  # noqa: F401
 from zerodb_prefect.block import ZeroDBBlock  # noqa: F401
 from zerodb_prefect.credentials import ZeroDBCredentials  # noqa: F401
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 __all__ = [
     "ZeroDBSensor",
     "ZeroDBBlock",

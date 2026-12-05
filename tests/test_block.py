@@ -64,13 +64,19 @@ class TestWritePath:
         result = block.write_path("/results/run-1", {"status": "done"})
         assert result == {"inserted": 1}
 
-        # Verify request body
+        # Verify request URL and body -- Refs #11353: project-scoped route,
+        # not the flat /api/v1/public/tables/insert route (404s).
         call_args = mock_session.post.call_args
+        url = call_args[0][0]
+        assert url == (
+            "https://api.ainative.studio/api/v1/projects/test-project/"
+            "database/tables/prefect_results/rows"
+        )
+        assert "/api/v1/public/" not in url
         body = call_args[1]["json"]
-        assert body["table"] == "prefect_results"
-        assert body["rows"][0]["path"] == "/results/run-1"
-        assert json.loads(body["rows"][0]["content"]) == {"status": "done"}
-        assert body["rows"][0]["content_type"] == "dict"
+        assert body["row_data"]["path"] == "/results/run-1"
+        assert json.loads(body["row_data"]["content"]) == {"status": "done"}
+        assert body["row_data"]["content_type"] == "dict"
 
     def test_write_string(self, block, mock_session):
         mock_resp = MagicMock()
@@ -80,8 +86,8 @@ class TestWritePath:
 
         block.write_path("/results/text", "hello world")
         body = mock_session.post.call_args[1]["json"]
-        assert body["rows"][0]["content"] == "hello world"
-        assert body["rows"][0]["content_type"] == "str"
+        assert body["row_data"]["content"] == "hello world"
+        assert body["row_data"]["content_type"] == "str"
 
     def test_write_bytes(self, block, mock_session):
         mock_resp = MagicMock()
@@ -91,8 +97,8 @@ class TestWritePath:
 
         block.write_path("/results/binary", b"raw bytes")
         body = mock_session.post.call_args[1]["json"]
-        assert body["rows"][0]["content"] == "raw bytes"
-        assert body["rows"][0]["content_type"] == "bytes"
+        assert body["row_data"]["content"] == "raw bytes"
+        assert body["row_data"]["content_type"] == "bytes"
 
     def test_write_list(self, block, mock_session):
         mock_resp = MagicMock()
@@ -102,8 +108,8 @@ class TestWritePath:
 
         block.write_path("/results/list", [1, 2, 3])
         body = mock_session.post.call_args[1]["json"]
-        assert json.loads(body["rows"][0]["content"]) == [1, 2, 3]
-        assert body["rows"][0]["content_type"] == "list"
+        assert json.loads(body["row_data"]["content"]) == [1, 2, 3]
+        assert body["row_data"]["content_type"] == "list"
 
     def test_write_int(self, block, mock_session):
         mock_resp = MagicMock()
@@ -113,8 +119,8 @@ class TestWritePath:
 
         block.write_path("/results/num", 42)
         body = mock_session.post.call_args[1]["json"]
-        assert body["rows"][0]["content"] == "42"
-        assert body["rows"][0]["content_type"] == "int"
+        assert body["row_data"]["content"] == "42"
+        assert body["row_data"]["content_type"] == "int"
 
     def test_write_raises_on_http_error(self, block, mock_session):
         import requests
@@ -184,6 +190,21 @@ class TestReadPath:
 
         result = block.read_path("/r/4")
         assert result == 42
+
+    def test_read_real_row_data_shape(self, block, mock_session):
+        """Refs #11353: the real API nests fields under `row_data`."""
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {
+            "data": [{
+                "row_id": "r1",
+                "row_data": {"path": "/r/6", "content": "99", "content_type": "int"},
+            }]
+        }
+        mock_resp.raise_for_status = MagicMock()
+        mock_session.post.return_value = mock_resp
+
+        result = block.read_path("/r/6")
+        assert result == 99
 
     def test_read_invalid_json_returns_raw(self, block, mock_session):
         mock_resp = MagicMock()
@@ -255,14 +276,19 @@ class TestDeletePath:
         mock_resp = MagicMock()
         mock_resp.json.return_value = {"deleted": 1}
         mock_resp.raise_for_status = MagicMock()
-        mock_session.post.return_value = mock_resp
+        mock_session.request.return_value = mock_resp
 
         result = block.delete_path("/r/1")
         assert result == {"deleted": 1}
 
-        body = mock_session.post.call_args[1]["json"]
-        assert body["table"] == "prefect_results"
-        assert body["filters"][0]["value"] == "/r/1"
+        args, kwargs = mock_session.request.call_args
+        assert args[0] == "DELETE"
+        assert args[1] == (
+            "https://api.ainative.studio/api/v1/projects/test-project/"
+            "database/tables/prefect_results/rows/bulk"
+        )
+        assert "/api/v1/public/" not in args[1]
+        assert kwargs["json"]["filter"] == {"path": {"$eq": "/r/1"}}
 
 
 # ---------------------------------------------------------------------------
@@ -288,9 +314,14 @@ class TestListPaths:
         mock_session.post.return_value = mock_resp
 
         paths = block.list_paths(prefix="/results/")
+        url = mock_session.post.call_args[0][0]
+        assert url == (
+            "https://api.ainative.studio/api/v1/projects/test-project/"
+            "database/tables/prefect_results/query"
+        )
+        assert "/api/v1/public/" not in url
         body = mock_session.post.call_args[1]["json"]
-        assert body["filters"][0]["op"] == "startswith"
-        assert body["filters"][0]["value"] == "/results/"
+        assert body["filter"] == {"path": {"$regex": "^/results/"}}
 
     def test_list_empty(self, block, mock_session):
         mock_resp = MagicMock()
